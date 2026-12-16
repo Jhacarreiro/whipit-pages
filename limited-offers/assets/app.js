@@ -31,7 +31,11 @@ function readSet(storage, key) {
 function persist(storage, key, values) {
   try { window[storage].setItem(key, JSON.stringify([...values])); } catch {}
 }
-function offerKey(card) { return card.querySelector('.card-title').getAttribute('href'); }
+function savedProduct(value) {
+  // Old ALDI bookmarks include the campaign fragment. Keep detail links intact.
+  return String(value).match(/\/p\/([a-f0-9]{20})\/?(?:[?#]|$)/)?.[1] || value;
+}
+function offerKey(card) { return card.dataset.productKey || savedProduct(card.querySelector('.card-title').getAttribute('href')); }
 function allowedByMode(status, mode) {
   if (mode === 'fresh') return status === 'now' || status === 'lastcall';
   if (mode === 'upcoming') return status === 'future';
@@ -49,6 +53,131 @@ function present(prefix, card) {
   byId(prefix+'-title').textContent = card.dataset.productTitle;
   byId(prefix+'-price').textContent = card.dataset.productPrice;
 }
+const preferredKey = 'limitedOffersPreferred' + country;
+const branchPicker = byId('preferred');
+const catalogueStamp = document.querySelector('.updated[data-generated-at]')?.dataset;
+const dateFormat = new Intl.DateTimeFormat(locale,{timeZone:'UTC',day:'2-digit',month:'2-digit'});
+const timeFormat = new Intl.DateTimeFormat(locale,{timeZone:body.dataset.timezone,dateStyle:'short',timeStyle:'short'});
+const marketDate = new Intl.DateTimeFormat('sv-SE',{timeZone:body.dataset.timezone});
+let preferred;
+try { preferred=JSON.parse(localStorage.getItem(preferredKey)); } catch {}
+function branchLabel(store) {
+  return [store?.retailer, store?.city, store?.street].filter(Boolean).join(' · ');
+}
+function showPreference() {
+  if (!branchPicker) return;
+  byId('preferred-name').textContent=preferred ? UI.preferred_store+' · '+branchLabel(preferred) : UI.choose_store;
+  byId('forget-store').hidden=!preferred;
+}
+function chooseBranch(store) {
+  preferred=store && {id:String(store.id),retailer:store.retailer,city:store.city,street:store.street};
+  try { localStorage.setItem(preferredKey,JSON.stringify(preferred)); } catch {}
+  showPreference();
+  branchPicker.open=false;
+  branchPicker.querySelector('summary').focus();
+  renderCatalogue();
+}
+function matchesBranch(store, term) {
+  return fold([store.retailer,store.city,store.street,store.zip].join(' ')).includes(term);
+}
+if (branchPicker) {
+  showPreference();
+  byId('forget-store').onclick=() => chooseBranch(null);
+  const input=byId('preferred-query'), options=byId('preferred-options');
+  input.addEventListener('input', async () => {
+    const term=fold(input.value);
+    options.replaceChildren();
+    if (term.length<2) return;
+    let stores;
+    try { stores=await loadStores(); }
+    catch { if (fold(input.value)===term) options.textContent=UI.stores_unavailable; return; }
+    if (fold(input.value)!==term) return;
+    const matches=stores.filter(store => matchesBranch(store,term)).slice(0,8);
+    options.replaceChildren();
+    if (!matches.length) options.textContent=UI.no_stores;
+    for (const store of matches) {
+      const button=document.createElement('button');
+      button.type='button';
+      button.textContent=branchLabel(store);
+      button.onclick=() => chooseBranch(store);
+      options.append(button);
+    }
+  });
+}
+function dateRange(data) {
+  if (!data.validThrough) return UI.date_missing;
+  const start=dateFormat.format(new Date(data.date));
+  const end=dateFormat.format(new Date(data.validThrough));
+  const range=data.end ? start+' – '+end : start+' · '+UI.date_estimated+' '+end;
+  if (data.status!=='past') return range;
+  return data.end ? UI.date_expired+' · '+range : UI.past_estimate+' · '+start+' – '+end;
+}
+function describeCard(card) {
+  const data=card.dataset, evidence=card.querySelector('.tile-evidence');
+  if (!evidence) return;
+  card.querySelector('.tile-date').textContent=dateRange(data);
+  card.querySelector('.tile-location').textContent=preferred?.retailer===data.retailer ? branchLabel(preferred) : '';
+  const stamp=Date.parse(catalogueStamp?.generatedAt);
+  const stale=Date.now()-stamp >= Number(catalogueStamp?.staleAfterDays)*86400000;
+  evidence.classList.toggle('stale-data',stale);
+  const when=Number.isFinite(stamp) ? timeFormat.format(stamp) : UI.unavailable_time;
+  const expired=data.end ? UI.expiry_note : UI.past_estimate_note;
+  const note=data.status==='past' ? expired : data.retailer==='ALDI' ? UI.leaflet_only : UI.stock_unchecked;
+  evidence.textContent=[note,(stale ? UI.stale_short : UI.catalogue_time)+' '+when].join(' · ');
+}
+function searchContext() {
+  const mode=periods.find(b => b.dataset.period===period)?.textContent;
+  return [country, q.value.trim(), brand.value, category, ...shops, mode, savedOnly && UI.saved,
+          branchLabel(preferred) || UI.no_branch].filter(Boolean).join(' · ');
+}
+function canonical(value) {
+  return Object.keys(UI.aliases || {}).find(name =>
+    UI.aliases[name].some(v => fold(v)===fold(value))) || value;
+}
+function searchRule() {
+  const term=q.value.trim();
+  if (term) return ['keyword',term];
+  if (brand.value) return ['brand',brand.value];
+  return category ? ['category',category] : ['keyword',''];
+}
+function rulesText(type,value) {
+  const term=fold(value);
+  if (!term) return UI.match_required;
+  const names=new Set();
+  let aliasNote='';
+  if (type==='brand' || type==='keyword') {
+    const key=fold(canonical(value));
+    for (const [name,aliases] of Object.entries(UI.aliases || {})) {
+      if (aliases.length && fold(name)===key) {
+        aliasNote=UI.alias_scope+' ('+[name,...aliases].join(', ')+')';
+      }
+    }
+  }
+  const today=marketDate.format(new Date());
+  let count=0;
+  for (const {dataset:d} of cards) {
+    if (['past','unknown'].includes(campaignStatus(d,today))) continue;
+    const brands=d.brands ? JSON.parse(d.brands) : [d.brand];
+    const hit=type==='brand' ? brands.some(b => fold(b)===term) :
+      type==='category' ? fold(d.category).includes(term) :
+      type==='product' ? [d.productKey,d.offerId,d.articleCode].some(v => fold(v)===term) :
+      fold(d.search).includes(term);
+    if (!hit) continue;
+    count++;
+    if (type==='brand' || type==='keyword') names.add(brands.join(' / '));
+  }
+  const included=[...names].slice(0,6).join(', ')+(names.size>6 ? '…' : '');
+  return ['«'+value+'»',aliasNote,included && UI.matching_brands+' ('+included+')',
+          count ? UI.matches_now+' '+count : UI.no_eligible].filter(Boolean).join(' · ');
+}
+function campaignStatus(data, today) {
+  if (!('validThrough' in data)) return data.status;
+  if (!data.validThrough) return 'unknown';
+  if (data.validThrough < today) return 'past';
+  if (data.date > today) return 'future';
+  if (data.end) return data.end===today ? 'lastcall' : 'now';
+  return Date.parse(today)-Date.parse(data.date)>=2*86400000 ? 'lastcall' : 'now';
+}
 function renderCatalogue() {
   if (!grid) return;
   const term = fold(q.value.trim());
@@ -60,11 +189,13 @@ function renderCatalogue() {
   categories.forEach(b => setPressed(b, b.dataset.categoryChoice === category));
   periods.forEach(b => setPressed(b, b.dataset.period === period));
   setPressed(byId('saved'), savedOnly);
+  const today=marketDate.format(new Date());
   const rows = cards.filter(card => {
     card.hidden = true;
     const data = card.dataset;
+    data.status=campaignStatus(data,today);
     return shops.has(data.retailer) && allowedByMode(data.status,period) &&
-      (!term || fold(data.search).includes(term)) && (!brand.value || data.brand === brand.value) &&
+      (!term || fold(data.search).includes(term)) && (!brand.value || (data.brands ? JSON.parse(data.brands).includes(brand.value) : data.brand === brand.value)) &&
       (!category || data.category === category) && (!savedOnly || saved.has(offerKey(card)));
   });
   const rank = {now:0,lastcall:1,future:2,past:3,unknown:4};
@@ -75,9 +206,14 @@ function renderCatalogue() {
        ((rank[ad.status] ?? 9) - (rank[bd.status] ?? 9)) ||
        (ad.status === 'future' ? dateOrder : -dateOrder) || ad.title.localeCompare(bd.title,locale);
   });
-  rows.slice(0,limit).forEach(card => {card.hidden=false; grid.appendChild(card);});
+  rows.slice(0,limit).forEach(card => {describeCard(card); card.hidden=false; grid.appendChild(card);});
   byId('count').textContent = rows.length;
   byId('empty').hidden = rows.length > 0;
+  if (!rows.length && byId('empty-rule')) {
+    const [type,value]=searchRule();
+    byId('empty-context').textContent=searchContext();
+    byId('empty-rule').textContent=value ? rulesText(type,value)+' · '+UI.rule_scope : UI.match_required;
+  }
   byId('show-more').hidden = rows.length <= limit;
   const candidates = rows.filter(card => ['now','lastcall','future'].includes(card.dataset.status));
   featured = !category && !term && !brand.value && !savedOnly && period==='all' && order.value==='all' &&
@@ -102,13 +238,13 @@ function setBookmark(card, button) {
 }
 function restoreCatalogue() {
   try {
-    saved=readSet(localStorage,savedKey);
+    saved=new Set([...readSet(localStorage,savedKey)].map(savedProduct));
     const restored=readSet(sessionStorage,storeKey);
     if ([...shops].some(shop => restored.has(shop))) for (const shop of shops) if (!restored.has(shop)) shops.delete(shop);
   } catch {}
   const params=new URLSearchParams(location.search);
   const requestedBrand=params.get('brand'), requestedCategory=params.get('cat');
-  const matchingBrand=[...brand.options].find(o => requestedBrand && fold(o.value)===fold(requestedBrand));
+  const matchingBrand=[...brand.options].find(o => requestedBrand && fold(o.value)===fold(canonical(requestedBrand)));
   const matchingCategory=categories.find(b => requestedCategory && fold(b.dataset.categoryChoice)===fold(requestedCategory));
   if (matchingBrand) brand.value=matchingBrand.value;
   if (matchingCategory) category=matchingCategory.dataset.categoryChoice;
@@ -117,6 +253,25 @@ function restoreCatalogue() {
   if (sort==='price') order.value='price';
   else if (periods.some(b => b.dataset.period===sort)) period=sort;
   if (q.value || requestedBrand || requestedCategory) retailers.forEach(b => shops.add(b.dataset.retailerToggle));
+  const previous=history.state?.catalogue;
+  if (previous?.country===country) {
+    q.value=previous.term;
+    brand.value=previous.brand;
+    order.value=previous.order;
+    category=categories.some(b => b.dataset.categoryChoice===previous.category) ? previous.category : '';
+    period=previous.period;
+    savedOnly=previous.savedOnly;
+    const active=retailers.map(b => b.dataset.retailerToggle).filter(r => previous.shops.includes(r));
+    if (active.length) {shops.clear();active.forEach(r => shops.add(r));}
+  }
+  function rememberFilters() {
+    const catalogue={country,term:q.value,brand:brand.value,order:order.value,category,period,savedOnly,shops:[...shops]};
+    try { history.replaceState({...history.state,catalogue},''); } catch {}
+  }
+  window.addEventListener('pagehide',rememberFilters);
+  for (const control of [q,brand,order]) control.addEventListener('change',rememberFilters);
+  byId('offer-permalink')?.addEventListener('click',rememberFilters);
+  window.addEventListener('pageshow', event => { if (event.persisted) renderCatalogue(); });
   cards.forEach(card => {
     const button=card.querySelector('[data-save]');
     setBookmark(card,button);
@@ -124,7 +279,7 @@ function restoreCatalogue() {
       const key=offerKey(card);
       if (saved.has(key)) saved.delete(key); else saved.add(key);
       persist('localStorage',savedKey,saved);
-      setBookmark(card,button);
+      for (const other of cards) if (offerKey(other)===key) setBookmark(other,other.querySelector('[data-save]'));
       if (savedOnly) renderCatalogue();
     });
     card.querySelectorAll('[data-open-offer]').forEach(link => link.addEventListener('click',event => {
@@ -152,14 +307,20 @@ const offerDialog=byId('offer-detail');
 let historyRequest;
 async function openOffer(card) {
   selectedOffer=card;
+  card.dataset.status=campaignStatus(card.dataset,marketDate.format(new Date()));
+  describeCard(card);
   present('offer',card);
   byId('offer-date').textContent=card.querySelector('.tile-date').textContent;
-  const canCheckStock=card.dataset.retailer==='LIDL';
-  byId('offer-availability').hidden=!canCheckStock;
+  const data=card.dataset;
+  byId('offer-availability').hidden=!canCheckStock(data);
   const stockNote=byId('offer-stock-note');
-  stockNote.hidden=!canCheckStock;
-  stockNote.textContent=UI.alert_stock_note;
-  byId('offer-store').href=card.dataset.productUrl;
+  stockNote.hidden=false;
+  stockNote.textContent=[card.querySelector('.tile-location')?.textContent,
+    card.querySelector('.tile-evidence')?.textContent,
+    data.retailer==='LIDL' && data.status!=='past' && (canCheckStock(data) ? UI.alert_stock_note : UI.no_id)
+  ].filter(Boolean).join(' · ');
+  byId('offer-store').href=data.productUrl;
+  byId('offer-store').textContent=data.retailer==='ALDI' ? UI.leaflet_link : UI.store_link;
   const detail=card.querySelector('.card-title').href;
   byId('offer-permalink').href=detail;
   const history=byId('offer-history'), list=history.querySelector('ul');
@@ -208,15 +369,19 @@ function cancelSearch() {
   availabilityAbort?.abort();
 }
 
+function canCheckStock(data) {
+  return data.retailer==='LIDL' && !['past','unknown'].includes(campaignStatus(data,marketDate.format(new Date()))) &&
+    Boolean(data.availabilityId) && (country!=='PL' || /^[0-9]{12}$/.test(data.availabilityId));
+}
 function openAvailability(card) {
+  if (!canCheckStock(card.dataset)) return;
   track('availability_open',{retailer:card.dataset.retailer});
   cancelSearch();
   currentProduct = card.dataset;
   userPos = null;
   storeSearch.value = '';
   list.replaceChildren();
-  const aldi = currentProduct.retailer === 'ALDI';
-  sourceNote.textContent = aldi ? UI.estimated_note : UI.note;
+  sourceNote.textContent = UI.note;
   productLink.href = currentProduct.productUrl || lidlDomain;
   productBox.innerHTML = `<a class="availability-product-card" href="${escapeAttr(productLink.href)}" target="_blank" rel="nofollow noopener"><div>
     <strong>${escapeHtml(currentProduct.productBrand)}</strong><h3>${escapeHtml(currentProduct.productTitle)}</h3>
@@ -224,8 +389,12 @@ function openAvailability(card) {
     ${currentProduct.globalAvailabilityText ? `<p class="global-availability-text">${escapeHtml(currentProduct.globalAvailabilityText)}</p>` : ''}
   </div></a>`;
   statusBox.textContent = currentProduct.age === 'future' ? UI.future_intro :
-    aldi || currentProduct.availabilityId ? UI.modal : UI.no_id;
+    UI.modal;
   showDialog(modal);
+  if (preferred?.retailer===currentProduct.retailer) {
+    storeSearch.value=preferred.street || preferred.city || '';
+    verifyStores(startSearch(),preferred.id);
+  }
 }
 
 document.querySelectorAll('[data-availability]').forEach(button => button.addEventListener('click', () => {
@@ -239,7 +408,7 @@ function loadStores() {
     storesRequest = fetch(`${base}/data/stores.json`, {cache:'no-cache'}).then(async response => {
       if (!response.ok) throw new Error('stores unavailable');
       const data = await response.json();
-      if (!Array.isArray(data.stores)) throw new Error('invalid store list');
+      if (data.country && data.country!==country || !Array.isArray(data.stores)) throw new Error('invalid store list');
       return data.stores;
     }).catch(error => {
       storesRequest = null;
@@ -250,7 +419,7 @@ function loadStores() {
 }
 
 function fold(s) {
-  return String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replaceAll('ł', 'l');
+  return String(s || '').normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replaceAll('ł', 'l').trim().replace(/\s+/g,' ');
 }
 
 function km(a,b,c,d) {
@@ -259,19 +428,21 @@ function km(a,b,c,d) {
   return 12742*Math.asin(Math.sqrt(Math.min(1,arc)));
 }
 function hoursFor(store, timeZone) {
-  const items = store.opening_hours?.items || [];
+  const items = store.opening_hours?.items;
+  if (!Array.isArray(items)) return null;
   const today = new Intl.DateTimeFormat('sv-SE', {timeZone}).format(new Date());
-  const exact = items.find(item => item.date === today);
+  const exact = items.find(item => item?.date === today);
   if (exact) return {item:exact, from:today, exact:true};
   const weekday = date => new Date(`${date}T00:00:00Z`).getUTCDay();
   const sameDay = weekday(today);
-  const fallback = items.filter(item => item.date && weekday(item.date) === sameDay)
+  const fallback = items.filter(item => item?.date && item.date < today && weekday(item.date) === sameDay)
     .sort((a,b) => b.date.localeCompare(a.date))[0];
   return fallback ? {item:fallback, from:fallback.date, exact:false} : null;
 }
 
 function formatRanges(item) {
-  const ranges = item.timeRanges || [];
+  const ranges = item.timeRanges;
+  if (!Array.isArray(ranges) || ranges.some(r => typeof r?.from!=='string' || typeof r?.to!=='string')) return UI.hours_unknown;
   return ranges.length ? ranges.map(r => `${(r.from || '').slice(11,16)}–${(r.to || '').slice(11,16)}`).join(', ') : UI.closed;
 }
 
@@ -286,8 +457,14 @@ function storeCard(store, result) {
   } catch {}
   const distance = Number.isFinite(store.distance) ? `<span>${store.distance.toFixed(store.distance < 10 ? 1 : 0)} km</span>` : '';
   const hours = hoursFor(store, body.dataset.timezone);
-  const hoursText = hours ? formatRanges(hours.item) : UI.hours_unknown;
-  const from = hours && !hours.exact ? ` (${UI.hours_from} ${hours.from})` : '';
+  const seen = Date.parse(store.hours_fetched_at);
+  const known = Number.isFinite(seen) && seen <= Date.now();
+  const uncertain = hours && (!hours.exact || store.hours_uncertain || !known);
+  const hoursText = !hours || !known ? UI.hours_unknown :
+    (uncertain ? UI.hours_uncertain+' · ' : '') + formatRanges(hours.item);
+  const from = hours && known ? ' · '+UI.hours_seen+' '+new Date(seen).toLocaleString(locale,
+    {timeZone:body.dataset.timezone,dateStyle:'short',timeStyle:'short'})+
+    (!hours.exact ? ' ('+UI.hours_from+' '+hours.from+')' : '') : '';
   const mapsUrl = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${store.latitude},${store.longitude}`)}`;
   const mapsLink = hasCoordinates(store) ? `<a href="${mapsUrl}" target="_blank" rel="nofollow noopener">Maps</a>` : '';
   return `<article class="store-card availability ${escapeAttr(result.class)}">
@@ -305,7 +482,7 @@ function hasCoordinates(store) {
 function candidateStores(stores, term) {
   const retailer = currentProduct.retailer || 'LIDL';
   let rows = stores.filter(s => (s.retailer || 'LIDL') === retailer &&
-    fold(`${s.city || ''} ${s.street || ''} ${s.zip || ''}`).includes(term));
+    matchesBranch(s,term));
   if (userPos) {
     rows = rows.filter(hasCoordinates).map(s => ({...s, distance: km(userPos.lat, userPos.lon, s.latitude, s.longitude)}));
   }
@@ -321,12 +498,24 @@ async function fetchAvailability(stores, signal) {
   });
   if (!response.ok) throw new Error('availability unavailable');
   const data = await response.json();
+  if (data.country!==country || String(data.product_code)!==currentProduct.availabilityId) return new Map();
   return new Map(data.stores.map(row => [String(row.store_id), row]));
 }
 
-async function verifyStores(signal) {
+function stockEvidence(row) {
+  const unknown={bars:'▱▱▱', label:UI.no_info, class:'unknown'};
+  const at=Date.parse(row?.cached_at), age=Date.now()-at;
+  if (!Number.isFinite(at) || age<0 || !['live','cache_store_not_live','cache_after_unknown'].includes(row.source)) return unknown;
+  const when=timeFormat.format(at);
+  if (age>=12*3600000) return {...unknown,label:UI.stock_expired+' · '+when};
+  if (!['available','low','no'].includes(row.class)) return unknown;
+  const live=row.source==='live';
+  return {bars:live ? row.bars : '—',class:live ? row.class : 'unknown',
+    label:[live ? UI.stock_live : UI.stock_cached,when,row.label].join(' · ')};
+}
+async function verifyStores(signal,preferredId) {
   const term = fold(storeSearch.value.trim());
-  if (!userPos && term.length < 2) {
+  if (!preferredId && !userPos && term.length < 2) {
     statusBox.textContent = UI.type_two;
     return;
   }
@@ -338,20 +527,15 @@ async function verifyStores(signal) {
     return;
   }
   if (signal.aborted || !modal.open) return;
-  const rows = candidateStores(stores, term);
+  const rows = preferredId ? stores.filter(s => s.retailer===currentProduct.retailer && String(s.id)===preferredId).slice(0,1)
+    : candidateStores(stores,term);
   if (!rows.length) {
     statusBox.textContent = stores.length ? UI.no_stores : UI.stores_unavailable;
     return;
   }
   const render = getResult => { list.innerHTML = rows.map(s => storeCard(s, getResult(s))).join(''); };
-  if (currentProduct.stockMode === 'estimated') {
-    render(s => ({bars:s.stock_bars || '▰▰▱', label:s.stock_label || UI.estimate, class:'estimated'}));
-    statusBox.textContent = UI.estimated_note;
-    return;
-  }
-  const unknown = {bars:'▱▱▱', label:UI.no_info, class:'unknown'};
-  if (!currentProduct.availabilityId) {
-    render(() => unknown);
+  if (!canCheckStock(currentProduct)) {
+    render(() => stockEvidence(null));
     statusBox.textContent = UI.no_id;
     return;
   }
@@ -360,11 +544,20 @@ async function verifyStores(signal) {
   try {
     const results = await fetchAvailability(rows, signal);
     if (signal.aborted || !modal.open) return;
-    render(s => results.get(String(s.id)) || unknown);
-    statusBox.textContent = rows.some(s => (results.get(String(s.id)) || unknown).class !== 'unknown') ? UI.done : UI.no_info;
+    const evidence=s => stockEvidence(results.get(String(s.id)));
+    function refreshEvidence() {
+      if (signal.aborted || !modal.open) return;
+      render(evidence);
+      statusBox.textContent = rows.some(s => evidence(s).class !== 'unknown') ? UI.done : UI.no_info;
+      const now=Date.now();
+      const expiries=rows.map(s => Date.parse(results.get(String(s.id))?.cached_at)+12*3600000)
+        .filter(time => time>now && time<=now+12*3600000);
+      if (expiries.length) availabilityTimer=setTimeout(refreshEvidence,Math.min(...expiries)-now+1);
+    }
+    refreshEvidence();
   } catch {
     if (signal.aborted || !modal.open) return;
-    render(() => unknown);
+    render(() => stockEvidence(null));
     statusBox.textContent = UI.api_failed;
   }
 }
@@ -416,13 +609,12 @@ function escapeHtml(s){return String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','
     const data=await res.json().catch(()=>({ok:false,error:UI.alert_error}));
     if (!res.ok || data.ok === false) {
       const problems = {
-        'invalid email': ['Verifica o endereço de email.', 'Sprawdź adres e-mail.'],
-        'invalid phone': ['Indica o número com o indicativo do país.', 'Podaj numer z kodem kraju.'],
-        'invalid code': ['O código está incorreto ou expirou.', 'Kod jest nieprawidłowy lub wygasł.'],
-        'too many alerts, switch one off first': ['Atingiste o limite de alertas. Desliga um para continuar.', 'Osiągnięto limit alertów. Wyłącz jeden, aby kontynuować.']
+        'invalid email': UI.invalid_email,
+        'invalid phone': UI.invalid_phone,
+        'invalid code': UI.invalid_code,
+        'too many alerts, switch one off first': UI.alert_limit
       };
-      const retry = ['Demasiados pedidos. Tenta mais tarde.', 'Za dużo prób. Spróbuj później.'];
-      const message = (problems[data.error] || (res.status === 429 && retry))?.[country==='PL' ? 1 : 0];
+      const message = problems[data.error] || (res.status===429 && UI.retry_later);
       throw Object.assign(new Error(message || UI.alert_error), {status:res.status});
     }
     return data;
@@ -435,6 +627,15 @@ function escapeHtml(s){return String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','
     product: $('alerts-product')
   };
   const matchLabels = {keyword: UI.keyword, brand: UI.brand_option, category: UI.category_option, product: UI.alert_product_reference};
+  function updatePreview() {
+    const preview=$('alert-preview');
+    if (!preview) return;
+    const rule=currentAlert();
+    preview.hidden=!rule.match_value;
+    $('preview-rule').textContent=rulesText(rule.match_type,rule.match_value);
+    $('preview-context').textContent=UI.search_filters+' · '+searchContext();
+  }
+  for (const field of Object.values(matchFields)) field.addEventListener('input',updatePreview);
   function syncMatchField() {
     const selected = matchType.value;
     for (const [type, field] of Object.entries(matchFields)) {
@@ -443,6 +644,7 @@ function escapeHtml(s){return String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','
     const label = $('alerts-match-label');
     label.htmlFor = matchFields[selected].id;
     label.textContent = matchLabels[selected];
+    updatePreview();
   }
   function prepareAlert(type, value, label = '') {
     matchType.value = type;
@@ -466,12 +668,12 @@ function escapeHtml(s){return String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','
   }
   function open(){showDialog(modal);refresh().catch(e => setStatus(e.message))}
   bindDialog(modal, '[data-close-alerts]');
-  $('alerts-open')?.addEventListener('click', () => {
-    const term=q?.value.trim();
-    const type = term ? 'keyword' : brand?.value ? 'brand' : category ? 'category' : 'keyword';
-    prepareAlert(type, term || brand?.value || category || '');
+  function openSearchAlert() {
+    prepareAlert(...searchRule());
     open();
-  });
+  }
+  $('alerts-open')?.addEventListener('click',openSearchAlert);
+  $('empty-alert')?.addEventListener('click',openSearchAlert);
   async function refresh(){
     const session = token();
     auth.hidden = Boolean(session);
@@ -585,6 +787,7 @@ function escapeHtml(s){return String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','
     await call({alerts_action:'create', ...alert});
     matchFields[alert.match_type].value = '';
     $('alerts-label').value = '';
+    updatePreview();
     track('alert_created',{match_type:alert.match_type});
     if (await refresh()) setStatus(UI.alert_created);
   });

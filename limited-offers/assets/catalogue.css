@@ -123,6 +123,32 @@ dialog.alerts-modal {
 .offer-content h2 {font-size:29px}.offer-content>strong {font-size:25px}.offer-content p {margin:8px 0}
 .store-link {display:inline-block;background:#202227;color:white;border-radius:5px;padding:10px 16px;font-weight:700}
 .offer-tools {margin-top:8px;flex-wrap:wrap;gap:4px 15px}.offer-content h3 {font-size:16px}.offer-content .price-history {margin-bottom:12px}
+.preferred {margin:0 0 16px;font-size:14px;max-width:580px}
+.preferred summary {cursor:pointer;color:var(--action);font-weight:650;padding:9px 0;overflow-wrap:anywhere}
+.preferred-body {display:grid;gap:8px;padding:12px;background:#f4f6fb;border-radius:8px}
+.preferred-body input {min-width:0;padding:10px;border:1px solid #bec4ce;border-radius:6px}
+.preferred-body button {border:0;background:white;display:block;padding:10px;width:100%;text-align:left;color:var(--action)}
+.preferred-body button:hover {background:#e8edfb}
+#empty {max-width:610px;padding:18px;background:#f5f7fc;border-radius:12px;overflow-wrap:anywhere}
+#empty h3 {margin:0 0 8px}#empty p {margin:6px 0 12px;line-height:1.45}
+#empty #empty-alert {color:white;background:var(--action);border-radius:6px;padding:12px 18px;text-decoration:none;margin:0 10px 6px}
+.alert-preview {border-left:3px solid var(--action);padding:10px 14px;background:#f5f7fc;font-size:14px;overflow-wrap:anywhere}
+.alert-preview p {margin:5px 0;line-height:1.4}
+.tile-location,.tile-evidence {display:block;font-size:12px;line-height:1.4;color:var(--muted);overflow-wrap:anywhere}
+.tile-location:not(:empty) {margin:6px 0 2px;color:var(--ink);font-weight:600}
+.tile-date {font-weight:600;color:var(--ink)}
+.offer-tile[data-status=past] .tile-date,.tile-evidence.stale-data {color:#963d13}
+.offer-meta,.offer-meta span,.store-stock {overflow-wrap:anywhere;min-width:0}
+.store-card {grid-template-columns:minmax(0,1.2fr) minmax(0,1fr)}
+@media(max-width:480px){
+  .results-head {flex-wrap:wrap}
+  .ordering {width:100%;display:grid;grid-template-columns:1fr 1fr}
+  .shopfront .ordering select {width:100%;min-width:0;max-width:100%}
+  .mast .alert-primary svg {display:none}
+  .mast .alert-primary {padding:8px;font-size:12px}
+  .store-card {grid-template-columns:minmax(0,1fr)}
+  .store-stock {text-align:left}
+}
 .direct-photo {max-width:100%;max-height:50vh;object-fit:contain}.shopfront [hidden] {display:none!important}
 .shopfront :focus-visible {outline:3px solid #2854d6;outline-offset:3px}
 @media(max-width:850px){
